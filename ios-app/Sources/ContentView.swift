@@ -18,6 +18,15 @@ struct ContentView: View {
     @AppStorage("preferApple") private var prefersApple = false
     @AppStorage("serverAddress") private var serverAddress = ""
     @AppStorage("serverPassword") private var serverPassword = ""
+    // 호스트 모드: 서브컴 없이 이 기기가 서버가 되어, 내 마이크 소리를 기기 안에서 번역해
+    // 같은 와이파이의 다른 기기로 보냅니다.
+    @State private var hostServer = HostServer()
+    @State private var hostSpeech = HostSpeechRecognizer()
+    @State private var showingHostSettings = false
+    @AppStorage("hostModeEnabled") private var isHostModeEnabled = false
+    @AppStorage("hostPassword") private var hostPassword = ""
+    @AppStorage("hostSpeakerName") private var hostSpeakerName = ""
+    @AppStorage("hostMyLanguage") private var hostMyLanguage = AppLanguage.ko
     /// 서브컴(방)에서 온 자막 중 읽고 싶은 언어. 직접 입력한 문장은 이 설정과 상관없이 늘 보입니다.
     @AppStorage("preferredLanguage") private var preferredLanguage = AppLanguage.ko
     @Environment(\.scenePhase) private var scenePhase
@@ -63,6 +72,16 @@ struct ContentView: View {
                 prefersApple: $prefersApple
             )
         }
+        .sheet(isPresented: $showingHostSettings) {
+            HostModeSettings(
+                server: hostServer,
+                speech: hostSpeech,
+                isEnabled: $isHostModeEnabled,
+                password: $hostPassword,
+                speakerName: $hostSpeakerName,
+                myLanguage: $hostMyLanguage
+            )
+        }
         .onChange(of: prefersApple) { _, value in model.prefersApple = value }
         .onReceive(NotificationCenter.default.publisher(
             for: UIApplication.didReceiveMemoryWarningNotification)
@@ -94,8 +113,25 @@ struct ContentView: View {
                 connect() // 저장된 주소가 있으면 바로 연결합니다.
             }
             // 번역이 끝나면 서브컴으로 보내, 본 PC의 수신 앱이 받을 수 있게 합니다.
+            // 호스트 모드가 켜져 있으면, 같은 결과를 접속한 다른 기기에도 그대로 뿌립니다.
             let sender = client
-            model.onTranslated = { caption in sender.send(caption) }
+            let host = hostServer
+            model.onTranslated = { caption in
+                sender.send(caption)
+                guard let best = caption.best else { return }
+                host.broadcast(
+                    original: caption.original, translated: best,
+                    speaker: caption.speaker, direction: caption.direction
+                )
+            }
+            // 호스트 모드에서 내 마이크 받아쓰기가 끝난 문장을 그대로 번역 파이프라인에 넣습니다.
+            hostSpeech.onUtterance = { [hostSpeakerName] text in
+                model.add(text, speaker: hostSpeakerName.isEmpty ? nil : hostSpeakerName)
+            }
+            if isHostModeEnabled, !hostPassword.isEmpty {
+                hostServer.start(password: hostPassword)
+                hostSpeech.start(locale: hostMyLanguage == .ko ? "ko-KR" : "zh-CN")
+            }
             connectParaphraser()
             ScreenAwake.enable()
         }
@@ -103,8 +139,14 @@ struct ContentView: View {
             paraphraser.setActive(phase == .active)
             if phase == .active {
                 ScreenAwake.enable()
+                // 호스트 모드가 켜진 채로 화면을 나갔다 돌아오면 받아쓰기를 다시 시작합니다.
+                if isHostModeEnabled, hostServer.isRunning, hostSpeech.state != .listening {
+                    hostSpeech.start(locale: hostMyLanguage == .ko ? "ko-KR" : "zh-CN")
+                }
             } else {
                 UIApplication.shared.isIdleTimerDisabled = false
+                // 화면 밖에서는 마이크를 계속 쓰지 않습니다(배터리/정책). 서버는 켜둔 채 둡니다.
+                hostSpeech.stop()
             }
         }
     }
@@ -178,6 +220,9 @@ struct ContentView: View {
                 .buttonStyle(.bordered)
             Button("AI") { showingAISettings = true }
                 .buttonStyle(.bordered)
+            Button("호스트") { showingHostSettings = true }
+                .buttonStyle(.bordered)
+                .tint(isHostModeEnabled ? .green : nil)
             Menu {
                 Button("번역 다시 시도") {
                     configuration?.invalidate()

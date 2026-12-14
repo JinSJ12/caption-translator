@@ -15,6 +15,9 @@ packages:
   SwiftTransformers:
     url: https://github.com/huggingface/swift-transformers
     from: 1.3.0
+  Swifter:
+    url: https://github.com/httpswift/swifter
+    from: 1.5.0
 targets:
   CaptionTranslator:
     type: application
@@ -37,12 +40,16 @@ targets:
         product: HuggingFace
       - package: SwiftTransformers
         product: Tokenizers
+      - package: Swifter
+        product: Swifter
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: 자막번역
         UILaunchScreen: {}
-        NSLocalNetworkUsageDescription: 같은 네트워크의 서브컴에서 자막을 받아옵니다.
+        NSLocalNetworkUsageDescription: 같은 네트워크의 서브컴(또는 호스트 모드를 켠 기기)과 자막을 주고받습니다.
+        NSMicrophoneUsageDescription: 호스트 모드에서 내 마이크 소리를 받아써서 번역합니다.
+        NSSpeechRecognitionUsageDescription: 호스트 모드에서 내 말을 글자로 바꾸는 데 씁니다.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         UISupportedInterfaceOrientations:
