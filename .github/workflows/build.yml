@@ -1,0 +1,81 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ios-app/Sources/**"
+      - "ios-app/project.yml"
+      - ".github/workflows/build.yml"
+      - "ios-app/Tests/**"
+      - "ios-app/android/app/src/main/assets/glossary.json"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios-app
+    steps:
+      - uses: actions/checkout@v6
+
+      # 오래 걸리는 앱 빌드 전에 용어집 보정부터 확인합니다.
+      - name: Test glossary correction
+        run: |
+          swiftc Sources/Glossary.swift Tests/glossary/main.swift -o "$RUNNER_TEMP/glossary-test"
+          "$RUNNER_TEMP/glossary-test" android/app/src/main/assets/glossary.json
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      # AI 라이브러리의 GPU 코드(Metal)를 컴파일하는 도구
+      - name: Install Metal toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+        continue-on-error: true
+
+      # -sdk를 지정하면 Mac에서 실행되는 매크로까지 iOS용으로 빌드되어 실패하므로 쓰지 않습니다.
+      - name: Build without signing
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project CaptionTranslator.xcodeproj \
+            -scheme CaptionTranslator \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -skipMacroValidation \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee xcodebuild.log
+
+      # 실패하면 오류 줄을 실행 화면의 Annotations에 보여줍니다.
+      - name: Report build errors
+        if: failure()
+        run: |
+          [ -f xcodebuild.log ] || exit 0
+          grep -E 'error:' xcodebuild.log | sort -u | head -n 10 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+
+      - name: Package IPA
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/CaptionTranslator.app out/Payload/
+          cd out
+          zip -qry CaptionTranslator-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: CaptionTranslator-ipa
+          path: ios-app/out/CaptionTranslator-unsigned.ipa
+          if-no-files-found: error

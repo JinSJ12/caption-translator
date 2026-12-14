@@ -1,0 +1,30 @@
+# pc-receiver
+dist/
+*.exe
+bin/
+obj/
+test-output/
+*_out.txt
+*_out*.txt
+direct-out.txt
+test_run.txt
+run-out.txt
+*-out.txt
+*-out*.txt
+
+# bot-bridge
+node_modules/
+__pycache__/
+*.pyc
+.env
+*.log
+pending-deletes.json
+
+# ios-app
+*.xcodeproj/
+Info.plist
+build/
+out/
+android/.gradle/
+android/app/build/
+android/build/
