@@ -3,11 +3,12 @@ import Foundation
 import Observation
 import Speech
 
-/// 호스트 모드에서 내 마이크 소리를 기기 안에서(애플 받아쓰기, 무료·무제한) 글자로 바꿉니다.
-/// 문장이 끝났다고 판단되면(isFinal) onUtterance로 한 번만 알립니다.
+/// 내 마이크 소리를 기기 안에서(애플 받아쓰기, 무료·무제한) 글자로 바꿉니다. 호스트가 자기
+/// 마이크를 쓸 때나, 참가자가 자기 말을 호스트로 보낼 때나 똑같이 씁니다. 문장이 끝났다고
+/// 판단되면(isFinal) onUtterance로 한 번만 알립니다.
 @MainActor
 @Observable
-final class HostSpeechRecognizer {
+final class SpeechRecognizer {
     enum State: Equatable {
         case off
         case denied

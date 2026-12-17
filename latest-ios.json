@@ -1,6 +1,6 @@
 {
-  "version": "1.1.0",
-  "notes": "새 기능: 호스트 모드. 서브컴 없이 이 아이폰을 서버로 써서 내 마이크 소리를 기기 안에서 받아쓰고 번역해, 같은 와이파이의 다른 기기로 자막을 보낼 수 있습니다. 서명되지 않은 ipa이며 Sideloadly로 본인 Apple ID로 서명해서 설치합니다.",
-  "url": "https://github.com/JinSJ12/caption-translator/releases/tag/ios-v1.1.0",
-  "publishedAt": "2026-12-14T02:46:00.000Z"
+  "version": "1.2.0",
+  "notes": "호스트 모드 개선: 이제 호스트는 서버 역할만 해도 됩니다(자기 마이크는 선택). 참가자는 각자 기기의 연결 화면에서 호스트 IP·비밀번호로 접속하고 내 프로필(닉네임·언어)을 정해 \"내 마이크 보내기\"를 켜면, 각자 말한 내용이 그 닉네임으로 모두에게 번역되어 보입니다. 서명되지 않은 ipa이며 Sideloadly로 본인 Apple ID로 서명해서 설치합니다.",
+  "url": "https://github.com/JinSJ12/caption-translator/releases/tag/ios-v1.2.0",
+  "publishedAt": "2026-12-17T00:00:00.000Z"
 }

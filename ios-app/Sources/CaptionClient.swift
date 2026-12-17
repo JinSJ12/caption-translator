@@ -25,6 +25,14 @@ final class CaptionClient {
         let direction: String
     }
 
+    /// 참가자 모드에서, 내가 받아쓴 문장을 호스트로 보낼 때 쓰는 메시지.
+    private struct SpeechMessage: Encodable {
+        let type = "speech"
+        let speaker: String
+        let text: String
+        let lang: String
+    }
+
     private struct Message: Decodable {
         let type: String
         let id: String?
@@ -94,6 +102,17 @@ final class CaptionClient {
               let json = String(data: data, encoding: .utf8)
         else { return }
         // 전송에 실패하면 수신 쪽 재연결에 맡기고 넘어갑니다.
+        socket.send(.string(json)) { _ in }
+    }
+
+    /// 참가자 모드에서 내가 받아쓴 문장을 호스트로 보냅니다(오디오가 아니라 텍스트만).
+    /// 호스트가 번역해 이 닉네임으로 모두에게 다시 뿌려주면, 그때 내 화면에도 표시됩니다.
+    func sendSpeech(text: String, speaker: String, lang: AppLanguage) {
+        guard isConnected, let socket else { return }
+        let message = SpeechMessage(speaker: speaker, text: text, lang: lang.rawValue)
+        guard let data = try? JSONEncoder().encode(message),
+              let json = String(data: data, encoding: .utf8)
+        else { return }
         socket.send(.string(json)) { _ in }
     }
 
