@@ -48,8 +48,8 @@ targets:
         CFBundleDisplayName: 자막번역
         UILaunchScreen: {}
         NSLocalNetworkUsageDescription: 같은 네트워크의 서브컴(또는 호스트 모드를 켠 기기)과 자막을 주고받습니다.
-        NSMicrophoneUsageDescription: 호스트 모드에서 내 마이크 소리를 받아써서 번역합니다.
-        NSSpeechRecognitionUsageDescription: 호스트 모드에서 내 말을 글자로 바꾸는 데 씁니다.
+        NSMicrophoneUsageDescription: 호스트 모드이거나 호스트에 접속해 "내 마이크 보내기"를 켜면, 내 마이크 소리를 받아써서 번역합니다.
+        NSSpeechRecognitionUsageDescription: 내 말을 글자로 바꿔 번역하는 데 씁니다(호스트 모드 또는 호스트 접속 중 "내 마이크 보내기").
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         UISupportedInterfaceOrientations:

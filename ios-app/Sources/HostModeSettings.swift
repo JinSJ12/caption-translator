@@ -1,14 +1,14 @@
 import SwiftUI
 
-/// 호스트 모드 화면. 서브컴 없이 이 아이폰을 서버로 써서, 내 마이크 소리를 기기 안에서
-/// 받아쓰고(애플 받아쓰기) 번역해 같은 와이파이의 다른 기기(PC/다른 아이폰/안드로이드)로 보냅니다.
+/// 호스트 모드 화면. 서브컴 없이 이 아이폰을 서버로 써서, 같은 와이파이의 다른 기기(참가자)가
+/// 각자 접속해 말한 내용을 받아 번역하고 모두에게 뿌립니다. 호스트 자신은 서버 역할만 하며,
+/// 자기 마이크도 쓰려면 아래 "내 마이크도 사용"을 켭니다(닉네임·언어는 연결 화면의 내 프로필을 씁니다).
 struct HostModeSettings: View {
     let server: HostServer
-    let speech: HostSpeechRecognizer
+    let speech: SpeechRecognizer
     @Binding var isEnabled: Bool
     @Binding var password: String
-    @Binding var speakerName: String
-    @Binding var myLanguage: AppLanguage
+    @Binding var hostUsesMic: Bool
     @Environment(\.dismiss) var dismiss
 
     private var address: String { HostServer.localWiFiAddress() ?? "와이파이에 연결되어 있지 않습니다" }
@@ -17,17 +17,12 @@ struct HostModeSettings: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("내가 말하는 언어", selection: $myLanguage) {
-                        Text(AppLanguage.ko.displayName).tag(AppLanguage.ko)
-                        Text(AppLanguage.zh.displayName).tag(AppLanguage.zh)
-                    }
-                    .disabled(isEnabled)
-                    TextField("내 이름(자막에 표시)", text: $speakerName)
-                        .disabled(isEnabled)
                     SecureField("접속 비밀번호(다른 기기에 알려줄 값)", text: $password)
                         .disabled(isEnabled)
+                    Toggle("내 마이크도 사용", isOn: $hostUsesMic)
                 } footer: {
-                    Text("영어는 아직 호스트 모드에서 지원하지 않습니다.")
+                    Text("참가자는 각자 기기의 \"연결\" 화면에서 이 IP와 비밀번호로 접속하고, " +
+                         "내 프로필(닉네임·언어)로 말합니다. 영어는 아직 호스트 모드에서 지원하지 않습니다.")
                 }
 
                 Section("상태") {
@@ -66,12 +61,10 @@ struct HostModeSettings: View {
 
     private func turnOn() {
         server.start(password: password)
-        speech.start(locale: myLanguage == .ko ? "ko-KR" : "zh-CN")
         isEnabled = true
     }
 
     private func turnOff() {
-        speech.stop()
         server.stop()
         isEnabled = false
     }

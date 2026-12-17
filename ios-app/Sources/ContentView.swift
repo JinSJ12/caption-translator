@@ -18,15 +18,19 @@ struct ContentView: View {
     @AppStorage("preferApple") private var prefersApple = false
     @AppStorage("serverAddress") private var serverAddress = ""
     @AppStorage("serverPassword") private var serverPassword = ""
-    // 호스트 모드: 서브컴 없이 이 기기가 서버가 되어, 내 마이크 소리를 기기 안에서 번역해
-    // 같은 와이파이의 다른 기기로 보냅니다.
+    // 호스트 모드: 서브컴 없이 이 기기가 서버가 되어, 접속한 참가자가 각자 보낸 말을
+    // 받아 번역해 모두에게 뿌립니다(호스트 자신의 마이크 사용은 선택).
     @State private var hostServer = HostServer()
-    @State private var hostSpeech = HostSpeechRecognizer()
     @State private var showingHostSettings = false
     @AppStorage("hostModeEnabled") private var isHostModeEnabled = false
     @AppStorage("hostPassword") private var hostPassword = ""
-    @AppStorage("hostSpeakerName") private var hostSpeakerName = ""
-    @AppStorage("hostMyLanguage") private var hostMyLanguage = AppLanguage.ko
+    @AppStorage("hostUsesMic") private var hostUsesMic = false
+    /// 내 프로필: 참가자(또는 자기 마이크를 쓰는 호스트)로서 말할 때 쓰는 닉네임과 언어.
+    @State private var speech = SpeechRecognizer()
+    @AppStorage("myNickname") private var myNickname = ""
+    @AppStorage("mySpokenLanguage") private var mySpokenLanguage = AppLanguage.ko
+    /// 참가자 모드(호스트 모드가 꺼져 있을 때)에서, 내 마이크로 말한 문장을 호스트로 보낼지 여부.
+    @AppStorage("sendMyMic") private var sendMyMic = false
     /// 서브컴(방)에서 온 자막 중 읽고 싶은 언어. 직접 입력한 문장은 이 설정과 상관없이 늘 보입니다.
     @AppStorage("preferredLanguage") private var preferredLanguage = AppLanguage.ko
     @Environment(\.scenePhase) private var scenePhase
@@ -60,6 +64,9 @@ struct ContentView: View {
                 address: $serverAddress,
                 password: $serverPassword,
                 preferredLanguage: $preferredLanguage,
+                myNickname: $myNickname,
+                mySpokenLanguage: $mySpokenLanguage,
+                sendMyMic: $sendMyMic,
                 connect: connect,
                 disconnect: { client.disconnect() }
             )
@@ -75,11 +82,10 @@ struct ContentView: View {
         .sheet(isPresented: $showingHostSettings) {
             HostModeSettings(
                 server: hostServer,
-                speech: hostSpeech,
+                speech: speech,
                 isEnabled: $isHostModeEnabled,
                 password: $hostPassword,
-                speakerName: $hostSpeakerName,
-                myLanguage: $hostMyLanguage
+                hostUsesMic: $hostUsesMic
             )
         }
         .onChange(of: prefersApple) { _, value in model.prefersApple = value }
@@ -124,14 +130,16 @@ struct ContentView: View {
                     speaker: caption.speaker, direction: caption.direction
                 )
             }
-            // 호스트 모드에서 내 마이크 받아쓰기가 끝난 문장을 그대로 번역 파이프라인에 넣습니다.
-            hostSpeech.onUtterance = { [hostSpeakerName] text in
-                model.add(text, speaker: hostSpeakerName.isEmpty ? nil : hostSpeakerName)
+            // 참가자가 보낸 문장을 받으면 그대로 번역 파이프라인에 넣습니다. 번역이 끝나면
+            // 위 onTranslated가 그 닉네임으로 모두에게 뿌립니다.
+            host.onSpeech = { [model] text, speaker in
+                model.add(text, speaker: speaker)
             }
             if isHostModeEnabled, !hostPassword.isEmpty {
                 hostServer.start(password: hostPassword)
-                hostSpeech.start(locale: hostMyLanguage == .ko ? "ko-KR" : "zh-CN")
             }
+            updateSpeechHandler()
+            syncSpeech()
             connectParaphraser()
             ScreenAwake.enable()
         }
@@ -139,14 +147,51 @@ struct ContentView: View {
             paraphraser.setActive(phase == .active)
             if phase == .active {
                 ScreenAwake.enable()
-                // 호스트 모드가 켜진 채로 화면을 나갔다 돌아오면 받아쓰기를 다시 시작합니다.
-                if isHostModeEnabled, hostServer.isRunning, hostSpeech.state != .listening {
-                    hostSpeech.start(locale: hostMyLanguage == .ko ? "ko-KR" : "zh-CN")
-                }
+                syncSpeech()
             } else {
                 UIApplication.shared.isIdleTimerDisabled = false
-                // 화면 밖에서는 마이크를 계속 쓰지 않습니다(배터리/정책). 서버는 켜둔 채 둡니다.
-                hostSpeech.stop()
+                // 화면 밖에서는 마이크를 계속 쓰지 않습니다(배터리/정책). 서버(나 호스트 접속)는 켜둔 채 둡니다.
+                speech.stop()
+            }
+        }
+        .onChange(of: isHostModeEnabled) { _, _ in syncSpeech(); updateSpeechHandler() }
+        .onChange(of: hostServer.isRunning) { _, _ in syncSpeech() }
+        .onChange(of: hostUsesMic) { _, _ in syncSpeech() }
+        .onChange(of: client.isConnected) { _, _ in syncSpeech() }
+        .onChange(of: sendMyMic) { _, _ in syncSpeech() }
+        .onChange(of: myNickname) { _, _ in updateSpeechHandler() }
+        .onChange(of: mySpokenLanguage) { _, _ in updateSpeechHandler() }
+    }
+
+    /// 지금 내 마이크를 켜야 하는지(호스트는 "내 마이크도 사용"일 때만, 참가자는 연결 중이고
+    /// "내 마이크 보내기"일 때만) 판단해 받아쓰기를 시작·중지합니다.
+    private func syncSpeech() {
+        guard scenePhase == .active else {
+            speech.stop()
+            return
+        }
+        let shouldListen = isHostModeEnabled
+            ? (hostServer.isRunning && hostUsesMic)
+            : (client.isConnected && sendMyMic)
+        if shouldListen {
+            if speech.state != .listening {
+                speech.start(locale: mySpokenLanguage == .ko ? "ko-KR" : "zh-CN")
+            }
+        } else {
+            speech.stop()
+        }
+    }
+
+    /// 내가 받아쓴 문장이 끝날 때마다 호출될 동작을 지금의 프로필 값으로 다시 묶습니다.
+    /// 호스트 모드면 바로 번역 파이프라인에 넣고(로컬), 아니면 호스트로 전송합니다(참가자).
+    /// 어느 쪽이든 내가 보낸 문장을 로컬에 바로 추가하지 않아, 호스트의 브로드캐스트로
+    /// 돌아올 때만 한 번 표시됩니다(참가자 쪽 중복 표시 방지).
+    private func updateSpeechHandler() {
+        speech.onUtterance = { [myNickname, mySpokenLanguage, isHostModeEnabled, model, client] text in
+            if isHostModeEnabled {
+                model.add(text, speaker: myNickname.isEmpty ? nil : myNickname)
+            } else {
+                client.sendSpeech(text: text, speaker: myNickname, lang: mySpokenLanguage)
             }
         }
     }
@@ -401,6 +446,9 @@ struct ConnectionSettings: View {
     @Binding var address: String
     @Binding var password: String
     @Binding var preferredLanguage: AppLanguage
+    @Binding var myNickname: String
+    @Binding var mySpokenLanguage: AppLanguage
+    @Binding var sendMyMic: Bool
     let connect: @MainActor () -> Void
     let disconnect: @MainActor () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -408,12 +456,16 @@ struct ConnectionSettings: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("서브컴") {
+                Section {
                     TextField("IP 주소 (예: 192.168.0.10)", text: $address)
                         .keyboardType(.numbersAndPunctuation)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     SecureField("앱 비밀번호", text: $password)
+                } header: {
+                    Text("서브컴 / 호스트")
+                } footer: {
+                    Text("호스트 모드를 켜 둔 다른 아이폰에 접속할 때도 그 기기의 IP와 비밀번호를 입력합니다.")
                 }
                 Section {
                     Picker("읽고 싶은 언어", selection: $preferredLanguage) {
@@ -423,6 +475,19 @@ struct ConnectionSettings: View {
                     }
                 } footer: {
                     Text("서브컴(방)에서 온 자막 중 이 언어로 번역된 것만 보여줍니다. 직접 입력한 문장은 항상 보입니다.")
+                }
+                Section {
+                    TextField("닉네임(자막에 표시)", text: $myNickname)
+                    Picker("내가 말하는 언어", selection: $mySpokenLanguage) {
+                        Text(AppLanguage.ko.displayName).tag(AppLanguage.ko)
+                        Text(AppLanguage.zh.displayName).tag(AppLanguage.zh)
+                    }
+                    Toggle("내 마이크 보내기", isOn: $sendMyMic)
+                } header: {
+                    Text("내 프로필")
+                } footer: {
+                    Text("호스트 모드인 기기에 접속했을 때, 내 마이크로 말한 문장이 이 닉네임으로 " +
+                         "번역되어 모두에게 보입니다. 영어는 아직 지원하지 않습니다.")
                 }
                 Button("연결") {
                     connect()
