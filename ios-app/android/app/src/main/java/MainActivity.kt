@@ -1,11 +1,13 @@
 package app.caption
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -25,10 +27,15 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.google.mlkit.nl.translate.TranslateLanguage
+import java.io.File
 
 private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 private const val LIMIT = 100
+private const val RECORD_AUDIO_REQUEST = 1001
+// 참가자가 Tailscale을 거쳐 호스트에 붙을 때, 이 기기 127.0.0.1의 어느 포트로 중계할지.
+// HostServer 자신의 포트(8765)와 겹치지 않게 다른 번호를 씁니다.
+private const val TAILSCALE_LOCAL_PORT = 18765
 private val GRAY = Color.rgb(160, 160, 165)
 
 private val SAMPLES = listOf(
@@ -52,6 +59,19 @@ class MainActivity : Activity() {
     private lateinit var paraphraser: Paraphraser
     private lateinit var aiStatusView: TextView
     private val settings by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
+
+    // 호스트 모드: 서브컴 없이 이 기기가 서버가 되어, 접속한 참가자가 각자 보낸 말을
+    // 받아 번역해 모두에게 뿌립니다(이 기기 자신의 마이크 사용은 선택).
+    private val hostServer by lazy {
+        HostServer(
+            onSpeech = { text, speaker -> add(text, speaker) },
+            onStatusChanged = { if (::list.isInitialized) render() },
+        )
+    }
+    // 내 프로필(참가자 또는 자기 마이크를 쓰는 호스트)로서 말할 때 쓰는 받아쓰기.
+    private val speech by lazy { SpeechRecognizer(applicationContext) }
+    private lateinit var hostStatusView: TextView
+    private var recordAudioPermissionDenied = false
 
     private var modelStatus = ""
     private var isFocusMode = false
@@ -89,20 +109,58 @@ class MainActivity : Activity() {
         get() = settings.getString("readLanguage", DEFAULT_READ_LANGUAGE) ?: DEFAULT_READ_LANGUAGE
         set(value) = settings.edit().putString("readLanguage", value).apply()
 
+    // ---- 호스트 모드 / 내 프로필 설정 ----
+
+    private var isHostModeEnabled: Boolean
+        get() = settings.getBoolean("hostModeEnabled", false)
+        set(value) = settings.edit().putBoolean("hostModeEnabled", value).apply()
+    private var hostPassword: String
+        get() = settings.getString("hostPassword", "") ?: ""
+        set(value) = settings.edit().putString("hostPassword", value).apply()
+    /** 호스트 자신도 참가자처럼 마이크로 말해서 번역에 넣을지 여부. */
+    private var hostUsesMic: Boolean
+        get() = settings.getBoolean("hostUsesMic", false)
+        set(value) = settings.edit().putBoolean("hostUsesMic", value).apply()
+    /** 자막에 표시할 닉네임. 호스트 모드와 참가자 모드가 함께 씁니다. */
+    private var myNickname: String
+        get() = settings.getString("myNickname", "") ?: ""
+        set(value) = settings.edit().putString("myNickname", value).apply()
+    /** 내가 말하는 언어: "ko" 또는 "zh" (참가자 발화는 아직 영어를 지원하지 않습니다). */
+    private var mySpokenLanguage: String
+        get() = settings.getString("mySpokenLanguage", "ko") ?: "ko"
+        set(value) = settings.edit().putString("mySpokenLanguage", value).apply()
+    /** 참가자 모드(호스트 모드가 꺼져 있을 때), 내 마이크로 말한 문장을 호스트로 보낼지 여부. */
+    private var sendMyMic: Boolean
+        get() = settings.getBoolean("sendMyMic", false)
+        set(value) = settings.edit().putBoolean("sendMyMic", value).apply()
+    /** 호스트가 발급한 Tailscale reusable auth key. 참가 코드를 만들 때 이걸로 묶습니다. */
+    private var tailscaleAuthKey: String
+        get() = settings.getString("tailscaleAuthKey", "") ?: ""
+        set(value) = settings.edit().putString("tailscaleAuthKey", value).apply()
+    /** 호스트 쪽: 같은 와이파이가 아닌 친구도 Tailscale을 거쳐 참가할 수 있게 열지 여부. */
+    private var tailscaleRemoteEnabled: Boolean
+        get() = settings.getBoolean("tailscaleRemoteEnabled", false)
+        set(value) = settings.edit().putBoolean("tailscaleRemoteEnabled", value).apply()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 앱을 보고 있는 동안 화면이 꺼지지 않게 합니다.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        TailscaleManager.init(applicationContext)
 
         Caption.prefersBasic = settings.getBoolean("preferBasic", false)
-        client = CaptionClient(onCaption = ::receive, onStatus = { if (::list.isInitialized) render() })
+        client = CaptionClient(
+            onCaption = ::receive,
+            onHostTranslation = ::receiveHostTranslation,
+            onStatus = { if (::list.isInitialized) render() },
+        )
         paraphraser = Paraphraser(
             applicationContext,
             glossary,
             onStatus = { if (!isDestroyed) render() },
             onResult = { caption ->
                 if (!isDestroyed) {
-                    client.send(caption, forward = !isFocusMode)
+                    forwardOrBroadcast(caption)
                     render()
                 }
             },
@@ -117,16 +175,22 @@ class MainActivity : Activity() {
         prepareModels()
         connectSaved()
         resumeAi()
+        if (isHostModeEnabled && hostPassword.isNotEmpty()) hostServer.start(password = hostPassword)
+        if (tailscaleRemoteEnabled && tailscaleAuthKey.isNotEmpty()) startTailscaleHost()
+        updateSpeechHandler()
         render()
     }
 
     override fun onStart() {
         super.onStart()
         paraphraser.setActive(true)
+        syncSpeech()
     }
 
     override fun onStop() {
         paraphraser.setActive(false)
+        // 화면 밖에서는 마이크를 계속 쓰지 않습니다(배터리/정책). 서버(호스트 모드)는 켜둔 채 둡니다.
+        speech.stop()
         super.onStop()
     }
 
@@ -140,9 +204,28 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         client.disconnect()
+        hostServer.stop()
+        speech.stop()
         paraphraser.shutdown()
         translator.close()
+        if (TailscaleManager.isRunning) {
+            TailscaleManager.stopForwarding()
+            TailscaleManager.stop()
+        }
         super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == RECORD_AUDIO_REQUEST) {
+            recordAudioPermissionDenied = grantResults.isEmpty() ||
+                grantResults[0] != PackageManager.PERMISSION_GRANTED
+            syncSpeech()
+        }
     }
 
     // ---- AI 의역 ----
@@ -233,6 +316,18 @@ class MainActivity : Activity() {
         if (!echoed) add(trimmed, speaker, requestId)
     }
 
+    /**
+     * 호스트 모드 기기(iOS/안드로이드)가 이미 번역해 모두에게 뿌린 문장입니다. 서브컴의
+     * "caption"과 달리 다시 번역하지 않고 받은 그대로 보여줍니다.
+     */
+    private fun receiveHostTranslation(original: String, translated: String, speaker: String?, direction: String?) {
+        val caption = Caption(original, speaker)
+        caption.translated = translated
+        captions.add(caption)
+        while (captions.size > LIMIT) captions.removeAt(0)
+        render()
+    }
+
     private fun add(text: String, speaker: String? = null, requestId: String? = null) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
@@ -246,12 +341,24 @@ class MainActivity : Activity() {
     private fun translate(caption: Caption) {
         translator.translate(caption) { done ->
             if (isDestroyed) return@translate
-            // 본 PC로 전달하는 것은 기본 화면에서만 합니다.
-            client.send(done, forward = !isFocusMode)
+            forwardOrBroadcast(done)
             render()
             // AI 의역은 한중만 지원합니다. 기본 번역이 끝난 뒤(실패해도) 시작합니다.
             val isKoZh = done.direction == Direction.ZH_KO || done.direction == Direction.KO_ZH
             if (done.refined == null && isKoZh) paraphraser.enqueue(done)
+        }
+    }
+
+    /**
+     * 번역이 끝난 문장을 내보냅니다. 호스트 모드가 켜져 실행 중이면 접속한 참가자 전원에게
+     * 직접 뿌리고(HostServer), 아니면 기존처럼 서브컴으로 보냅니다(본 PC 전달은 기본 화면에서만).
+     */
+    private fun forwardOrBroadcast(caption: Caption) {
+        val text = caption.best ?: return
+        if (isHostModeEnabled && hostServer.isRunning) {
+            hostServer.broadcast(caption.original, text, caption.speaker, caption.direction.code)
+        } else {
+            client.send(caption, forward = !isFocusMode)
         }
     }
 
@@ -266,6 +373,47 @@ class MainActivity : Activity() {
         val address = settings.getString("serverAddress", "").orEmpty()
         val password = settings.getString("serverPassword", "").orEmpty()
         if (address.isNotEmpty() && password.isNotEmpty()) client.connect(address, password)
+    }
+
+    // ---- 내 마이크 (호스트 자신 또는 참가자) ----
+
+    /** 내가 받아쓴 문장이 끝날 때마다 호출될 동작을 지금의 프로필 값으로 다시 묶습니다. */
+    private fun updateSpeechHandler() {
+        speech.onUtterance = { text ->
+            if (isHostModeEnabled) {
+                add(text, myNickname.ifBlank { null })
+            } else {
+                client.sendSpeech(text, myNickname, mySpokenLanguage)
+            }
+        }
+    }
+
+    /**
+     * 지금 내 마이크를 켜야 하는지(호스트는 "내 마이크도 사용"일 때만, 참가자는 연결 중이고
+     * "내 마이크 보내기"일 때만) 판단해 받아쓰기를 시작·중지합니다. 권한이 없으면 먼저 요청합니다.
+     */
+    private fun syncSpeech() {
+        val shouldListen = if (isHostModeEnabled) {
+            hostServer.isRunning && hostUsesMic
+        } else {
+            client.isConnected && sendMyMic
+        }
+        if (!shouldListen) {
+            speech.stop()
+            recordAudioPermissionDenied = false
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            if (!recordAudioPermissionDenied) {
+                // 응답이 오기 전까지 render()가 다시 불려도 다이얼로그를 또 띄우지 않습니다.
+                recordAudioPermissionDenied = true
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), RECORD_AUDIO_REQUEST)
+            }
+            return
+        }
+        if (speech.state != SpeechState.LISTENING) {
+            speech.start(if (mySpokenLanguage == "zh") "zh-CN" else "ko-KR")
+        }
     }
 
     // ---- 화면 만들기 ----
@@ -301,12 +449,15 @@ class MainActivity : Activity() {
         titles.addView(label("한국어 · 중국어 · 영어", 20f, bold = true))
         modelStatusView = label("", 13f, GRAY)
         serverStatusView = label("", 13f, GRAY)
+        hostStatusView = label("", 13f, GRAY)
         aiStatusView = label("", 13f, GRAY)
         titles.addView(modelStatusView)
         titles.addView(serverStatusView)
+        titles.addView(hostStatusView)
         titles.addView(aiStatusView)
         header.addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
         header.addView(button("연결") { showConnectionDialog() })
+        header.addView(button("호스트") { showHostModeDialog() })
         readLanguageButton = button("") { showReadLanguageDialog() }
         header.addView(readLanguageButton)
         header.addView(button("AI") { showAiDialog() })
@@ -437,7 +588,7 @@ class MainActivity : Activity() {
 
     private fun showConnectionDialog() {
         val address = EditText(this).apply {
-            hint = "서브컴 IP 주소 (예: 192.168.0.10)"
+            hint = "서브컴/호스트 IP 주소 (예: 192.168.0.10)"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setText(settings.getString("serverAddress", ""))
         }
@@ -446,23 +597,241 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(settings.getString("serverPassword", ""))
         }
+        val nickname = EditText(this).apply {
+            hint = "닉네임 (자막에 표시)"
+            inputType = InputType.TYPE_CLASS_TEXT
+            setText(myNickname)
+        }
+        val languageButton = button("") {}
+        var spokenLanguage = mySpokenLanguage
+        fun renderLanguageButton() {
+            languageButton.text = "내가 말하는 언어: " + if (spokenLanguage == "zh") "중국어" else "한국어"
+        }
+        languageButton.setOnClickListener {
+            spokenLanguage = if (spokenLanguage == "zh") "ko" else "zh"
+            renderLanguageButton()
+        }
+        renderLanguageButton()
+        val sendMic = CheckBox(this).apply {
+            text = "내 마이크 보내기"
+            isChecked = sendMyMic
+        }
+        lateinit var dialog: AlertDialog
+        val joinByCode = button("다른 와이파이의 호스트: 참가 코드로 연결") {
+            dialog.dismiss()
+            showJoinByCodeDialog()
+        }
         val form = column().apply {
             setPadding(dp(24), dp(8), dp(24), 0)
             addView(address)
             addView(password)
+            addView(label("호스트 모드인 기기에 접속했을 때, 내 마이크로 말한 문장이 이 닉네임으로 " +
+                "번역되어 모두에게 보입니다. 영어는 아직 지원하지 않습니다.", 12f, GRAY))
+            addView(nickname)
+            addView(languageButton)
+            addView(sendMic)
+            addView(joinByCode)
         }
-        AlertDialog.Builder(this)
-            .setTitle("서브컴 연결")
+        dialog = AlertDialog.Builder(this)
+            .setTitle("서브컴 / 호스트 연결")
             .setView(form)
             .setPositiveButton("연결") { _, _ ->
                 settings.edit()
                     .putString("serverAddress", address.text.toString().trim())
                     .putString("serverPassword", password.text.toString())
                     .apply()
+                myNickname = nickname.text.toString().trim()
+                mySpokenLanguage = spokenLanguage
+                sendMyMic = sendMic.isChecked
+                updateSpeechHandler()
                 connectSaved()
+                render()
             }
-            .setNegativeButton("연결 끊기") { _, _ -> client.disconnect() }
+            .setNegativeButton("연결 끊기") { _, _ -> client.disconnect(); render() }
             .setNeutralButton("취소", null)
+            .create()
+        dialog.show()
+    }
+
+    /** 같은 와이파이가 아닌 호스트에, 호스트가 공유해 준 참가 코드만으로 붙습니다
+     *  (Tailscale 계정 가입 없이 - 코드 안의 reusable auth key로 호스트의 테일넷에 합류). */
+    private fun showJoinByCodeDialog() {
+        val codeField = EditText(this).apply {
+            hint = "참가 코드 붙여넣기"
+            inputType = InputType.TYPE_CLASS_TEXT
+            maxLines = 4
+        }
+        AlertDialog.Builder(this)
+            .setTitle("참가 코드로 연결")
+            .setMessage("호스트가 보내준 참가 코드를 붙여넣으세요. 연결에는 몇 초 걸릴 수 있습니다.")
+            .setView(codeField)
+            .setPositiveButton("연결") { _, _ ->
+                val payload = ParticipantCode.decode(codeField.text.toString())
+                if (payload == null) {
+                    Toast.makeText(this, "코드가 올바르지 않습니다", Toast.LENGTH_SHORT).show()
+                } else {
+                    joinViaTailscale(payload)
+                }
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    /** Tailscale(tsnet) 쪽 조인 + 포워딩은 네트워크 I/O라 메인 스레드를 막지 않게 별도
+     *  스레드에서 하고, 결과만 메인 스레드로 돌려 UI/설정을 건드립니다. */
+    private fun joinViaTailscale(payload: ParticipantCode.Payload) {
+        Toast.makeText(this, "원격 호스트를 찾는 중…", Toast.LENGTH_SHORT).show()
+        val stateDir = File(filesDir, "tsnetbridge").apply { mkdirs() }.absolutePath
+        Thread {
+            var error = TailscaleManager.start(payload.authKey, "", stateDir)
+            var peerIP: String? = null
+            if (error == null) {
+                var attempts = 0
+                // 막 조인한 참가자에게 호스트가 바로 안 보일 수 있어 몇 번 재시도합니다.
+                while (peerIP == null && attempts < 5) {
+                    peerIP = TailscaleManager.findPeerIP(payload.hostname)
+                    if (peerIP == null) Thread.sleep(2000)
+                    attempts++
+                }
+                if (peerIP == null) {
+                    error = "호스트(${payload.hostname})를 테일넷에서 찾지 못했습니다. " +
+                        "호스트가 Tailscale을 켜고 실행 중인지 확인해 주세요."
+                }
+            }
+            if (error == null) {
+                error = TailscaleManager.forwardOutbound(TAILSCALE_LOCAL_PORT, peerIP!!, 8765)
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (error != null) {
+                    Toast.makeText(this, "연결 실패: $error", Toast.LENGTH_LONG).show()
+                } else {
+                    settings.edit()
+                        .putString("serverAddress", "127.0.0.1:$TAILSCALE_LOCAL_PORT")
+                        .putString("serverPassword", payload.password)
+                        .apply()
+                    connectSaved()
+                    render()
+                    Toast.makeText(this, "연결되었습니다", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
+    /** 호스트 모드 화면. 이 기기를 서버로 써서, 같은 와이파이의 다른 기기(참가자)가 각자
+     *  접속해 말한 내용을 받아 번역하고 모두에게 뿌립니다. 자기 마이크도 쓰려면 "내 마이크도
+     *  사용"을 켭니다(닉네임·언어는 연결 화면의 내 프로필을 씁니다). */
+    private fun showHostModeDialog() {
+        val wifiAddress = HostServer.localWiFiAddress()
+        val password = EditText(this).apply {
+            hint = "앱 비밀번호"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(hostPassword)
+        }
+        val enabled = CheckBox(this).apply {
+            text = "호스트 모드 켜기"
+            isChecked = isHostModeEnabled
+        }
+        val usesMic = CheckBox(this).apply {
+            text = "내 마이크도 사용"
+            isChecked = hostUsesMic
+        }
+        val authKey = EditText(this).apply {
+            hint = "Tailscale auth key (tskey-auth-...)"
+            setText(tailscaleAuthKey)
+        }
+        val remoteEnabled = CheckBox(this).apply {
+            text = "같은 와이파이가 아닌 친구도 참가 코드로 접속 허용 (Tailscale)"
+            isChecked = tailscaleRemoteEnabled
+        }
+        val status = when {
+            !hostServer.isRunning -> "꺼짐"
+            wifiAddress != null -> "실행 중 (주소: $wifiAddress:8765, 참가자 ${hostServer.connectedCount}명)"
+            else -> "실행 중이지만 와이파이에 연결되어 있지 않습니다"
+        }
+        val tailscaleStatus = if (TailscaleManager.isRunning) "원격 참가: 켜짐" else "원격 참가: 꺼짐"
+        val form = column().apply {
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(label(status, 14f, GRAY))
+            addView(password)
+            addView(enabled)
+            addView(usesMic)
+            addView(label("서브컴 없이 이 기기를 서버로 씁니다. 참가자는 \"연결\"에서 이 기기의 " +
+                "IP 주소와 위 비밀번호를 입력하면 각자 마이크로 말할 수 있습니다.", 12f, GRAY))
+            addView(label(tailscaleStatus, 14f, GRAY))
+            addView(authKey)
+            addView(remoteEnabled)
+            addView(label("Tailscale 관리자 콘솔에서 만든 reusable auth key를 넣고 켜면, 참가 " +
+                "코드가 하나 생깁니다. 같은 와이파이가 아닌 친구도 그 코드만 붙여넣으면 Tailscale " +
+                "계정 가입 없이 접속할 수 있습니다.", 12f, GRAY))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("호스트 모드")
+            .setView(form)
+            .setPositiveButton("적용") { _, _ ->
+                hostPassword = password.text.toString()
+                hostUsesMic = usesMic.isChecked
+                isHostModeEnabled = enabled.isChecked
+                if (isHostModeEnabled && hostPassword.isNotEmpty()) {
+                    hostServer.start(password = hostPassword)
+                } else {
+                    hostServer.stop()
+                }
+                tailscaleAuthKey = authKey.text.toString().trim()
+                tailscaleRemoteEnabled = remoteEnabled.isChecked
+                if (tailscaleRemoteEnabled && tailscaleAuthKey.isNotEmpty()) {
+                    startTailscaleHost()
+                } else {
+                    stopTailscale()
+                }
+                syncSpeech()
+                render()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    /** 호스트 쪽 Tailscale 조인 + 포트 포워딩을 백그라운드 스레드에서 시작하고, 성공하면
+     *  참가 코드를 보여줍니다(네트워크 I/O라 메인 스레드를 막지 않습니다). */
+    private fun startTailscaleHost() {
+        val authKey = tailscaleAuthKey
+        val password = hostPassword
+        val stateDir = File(filesDir, "tsnetbridge").apply { mkdirs() }.absolutePath
+        Thread {
+            var error = TailscaleManager.start(authKey, ParticipantCode.HOSTNAME, stateDir)
+            if (error == null) error = TailscaleManager.forwardInbound(8765, 8765)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (error != null) {
+                    Toast.makeText(this, "Tailscale 시작 실패: $error", Toast.LENGTH_LONG).show()
+                } else {
+                    showParticipantCodeDialog(ParticipantCode.encode(authKey, password))
+                }
+                render()
+            }
+        }.start()
+    }
+
+    private fun stopTailscale() {
+        if (!TailscaleManager.isRunning) return
+        Thread {
+            TailscaleManager.stopForwarding()
+            TailscaleManager.stop()
+        }.start()
+    }
+
+    private fun showParticipantCodeDialog(code: String) {
+        val field = EditText(this).apply {
+            setText(code)
+            setTextIsSelectable(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("참가 코드")
+            .setMessage("같은 와이파이가 아닌 친구에게 이 코드를 보내세요. \"연결\" 화면의 " +
+                "\"참가 코드로 연결\"에 붙여넣으면 됩니다.")
+            .setView(field)
+            .setPositiveButton("복사") { _, _ -> copy(code) }
+            .setNegativeButton("닫기", null)
             .show()
     }
 
@@ -502,11 +871,18 @@ class MainActivity : Activity() {
     // ---- 그리기 ----
 
     private fun render() {
+        syncSpeech()
         modelStatusView.text = modelStatus
         serverStatusView.text = client.status
         readLanguageButton.text =
             "읽을 언어: " + (READ_LANGUAGES.firstOrNull { it.first == readLanguage }?.second ?: "중국어")
         serverStatusView.setTextColor(if (client.isConnected) Color.GREEN else Color.rgb(255, 159, 10))
+        hostStatusView.text = if (hostServer.isRunning) {
+            "호스트 모드 실행 중 (참가자 ${hostServer.connectedCount}명)"
+        } else {
+            ""
+        }
+        hostStatusView.setTextColor(Color.GREEN)
         samples.visibility = if (client.isConnected) View.GONE else View.VISIBLE
         aiStatusView.text = paraphraser.status
         aiStatusView.setTextColor(if (paraphraser.isReady) Color.GREEN else GRAY)
