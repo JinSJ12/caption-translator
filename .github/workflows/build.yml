@@ -41,11 +41,12 @@ jobs:
 
       # Tailscale(tsnet)을 userspace 모드로 심은 Go 브리지를 iOS 프레임워크로 빌드합니다.
       # Network Extension이 필요 없어서(연결 계층만 추가) 서명 관련 설정은 그대로입니다.
-      # GOEXPERIMENT=nojsonv2: 최신 Go 툴체인의 encoding/json/v2 실험 기능이 tsnet이 쓰는
-      # go-json-experiment 버전과 안 맞아 끈 것(Windows에서 go build로 직접 확인함).
+      #
+      # golang.org/x/mobile가 go.mod의 "go >= 1.26" 요구 때문에 GOTOOLCHAIN으로 go1.26.x를
+      # 자동으로 받아와 쓰므로, actions/setup-go의 go-version은 그 전까지만 쓰이는 부트스트랩
+      # 버전입니다. GOEXPERIMENT=nojsonv2는 넣지 않습니다 — go1.26.x엔 그런 실험 이름 자체가
+      # 없어서("unknown GOEXPERIMENT jsonv2") 오히려 실패합니다(이 저장소에서 직접 확인함).
       - name: Build Tsnet.xcframework (gomobile)
-        env:
-          GOEXPERIMENT: nojsonv2
         run: |
           go install golang.org/x/mobile/cmd/gomobile@latest
           go install golang.org/x/mobile/cmd/gobind@latest
