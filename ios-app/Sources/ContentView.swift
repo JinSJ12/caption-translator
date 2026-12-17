@@ -23,6 +23,9 @@ struct ContentView: View {
     @State private var hostServer = HostServer()
     @State private var hostSpeech = HostSpeechRecognizer()
     @State private var showingHostSettings = false
+    /// 호스트/참가자 양쪽에서 같이 쓰는 tsnet 연결(한 기기는 둘 중 한 역할만 맡는 게
+    /// 보통이라 인스턴스 하나로 충분합니다). 다른 네트워크 접속 설계: tailscale-design-v2.md.
+    @State private var tailscale = TailscaleManager()
     @AppStorage("hostModeEnabled") private var isHostModeEnabled = false
     @AppStorage("hostPassword") private var hostPassword = ""
     @AppStorage("hostSpeakerName") private var hostSpeakerName = ""
@@ -60,6 +63,7 @@ struct ContentView: View {
                 address: $serverAddress,
                 password: $serverPassword,
                 preferredLanguage: $preferredLanguage,
+                tailscale: tailscale,
                 connect: connect,
                 disconnect: { client.disconnect() }
             )
@@ -76,6 +80,7 @@ struct ContentView: View {
             HostModeSettings(
                 server: hostServer,
                 speech: hostSpeech,
+                tailscale: tailscale,
                 isEnabled: $isHostModeEnabled,
                 password: $hostPassword,
                 speakerName: $hostSpeakerName,
@@ -401,13 +406,34 @@ struct ConnectionSettings: View {
     @Binding var address: String
     @Binding var password: String
     @Binding var preferredLanguage: AppLanguage
+    let tailscale: TailscaleManager
     let connect: @MainActor () -> Void
     let disconnect: @MainActor () -> Void
     @Environment(\.dismiss) private var dismiss
 
+    @State private var inviteCodeText = ""
+    @State private var isApplyingInviteCode = false
+    @State private var inviteCodeError: String?
+
     var body: some View {
         NavigationStack {
             Form {
+                Section("다른 네트워크(참가 코드)") {
+                    TextField("호스트가 공유한 참가 코드", text: $inviteCodeText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button(isApplyingInviteCode ? "연결하는 중…" : "참가 코드 적용") {
+                        applyInviteCode()
+                    }
+                    .disabled(inviteCodeText.isEmpty || isApplyingInviteCode)
+                    if let inviteCodeError {
+                        Text(inviteCodeError).foregroundStyle(.red)
+                    }
+                } footer: {
+                    Text("호스트와 같은 와이파이가 아니면, IP 대신 호스트에게 받은 참가 코드를 " +
+                         "붙여넣고 적용하세요. 적용되면 아래 주소가 자동으로 채워집니다.")
+                }
+
                 Section("서브컴") {
                     TextField("IP 주소 (예: 192.168.0.10)", text: $address)
                         .keyboardType(.numbersAndPunctuation)
@@ -435,6 +461,26 @@ struct ConnectionSettings: View {
                 }
             }
             .navigationTitle("서브컴 연결")
+        }
+    }
+
+    /// 참가 코드를 풀어 자동으로 테일넷에 조인하고 호스트를 찾은 뒤, 평소처럼 "연결"
+    /// 버튼을 누를 수 있도록 address/password만 채워 넣습니다(실제 연결은 그대로 connect()가 함).
+    private func applyInviteCode() {
+        guard let code = TailscaleManager.InviteCode.decode(inviteCodeText) else {
+            inviteCodeError = "참가 코드 형식이 올바르지 않습니다."
+            return
+        }
+        inviteCodeError = nil
+        isApplyingInviteCode = true
+        Task {
+            defer { isApplyingInviteCode = false }
+            guard let localAddress = await tailscale.connectUsingInviteCode(code) else {
+                inviteCodeError = "테일넷 연결에 실패했습니다. 코드가 맞는지, 호스트가 켜져 있는지 확인하세요."
+                return
+            }
+            address = localAddress
+            password = code.password
         }
     }
 }
