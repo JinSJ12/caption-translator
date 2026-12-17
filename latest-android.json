@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0",
-  "notes": "통합 저장소 첫 공개 릴리즈. 미리 빌드된 APK를 직접 배포합니다.",
-  "url": "https://github.com/JinSJ12/caption-translator/releases/tag/android-v1.0.0",
-  "publishedAt": "2026-12-14T02:20:00.000Z"
+  "version": "1.1.0",
+  "notes": "새 기능: 호스트 모드. 서브컴 없이 이 기기를 서버로 써서, 접속한 참가자가 각자 마이크로 말하면 번역되어 모두에게 보입니다. 같은 와이파이가 아닌 친구도 Tailscale을 내장해(별도 앱 설치나 계정 가입 없이) 호스트의 \"참가 코드\"만 붙여넣으면 접속할 수 있습니다. 서명되지 않은 디버그 빌드이며 미리 빌드된 APK를 직접 배포합니다.",
+  "url": "https://github.com/JinSJ12/caption-translator/releases/tag/android-v1.1.0",
+  "publishedAt": "2026-12-17T11:10:00.000Z"
 }
