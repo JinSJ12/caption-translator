@@ -11,13 +11,10 @@
 // the "참가 코드" (participant code) JSON happens in Kotlin (ParticipantCode.kt), not here,
 // so this package stays a thin networking layer.
 //
-// NOT compiled or run anywhere in this environment: there is no Go toolchain, Android
-// SDK, or gomobile available here. Written against the documented tailscale.com/tsnet
-// API (Server.Up/Listen/Dial/LocalClient, client/local.Client.Status) from general
-// knowledge, not verified against a specific pinned version. The CI job added in
-// android.yml (go build + gomobile bind) is the first real compiler check this code gets;
-// expect to iterate there, especially on the exact LocalClient import path and the
-// Android NDK path gomobile needs.
+// Builds and binds cleanly in CI (android.yml's tsnet-bridge job). On a real device,
+// Start failed with "route ip+net: netlinkrib: permission denied" until the
+// tailscale.com/feature/androidbin import below was added - not yet re-confirmed on a
+// device after that fix.
 package tsnetbridge
 
 import (
@@ -29,6 +26,16 @@ import (
 	"sync"
 
 	"tailscale.com/tsnet"
+
+	// Android (API 29+, untrusted_app) doesn't let an ordinary app UID bind a
+	// NETLINK_ROUTE socket, which is how Go's net.Interfaces()/net.InterfaceAddrs()
+	// normally enumerate interfaces - tsnet.Server.Start fails outright with
+	// "route ip+net: netlinkrib: permission denied" without this. This blank
+	// import registers tsnet's netmon fallback (an outbound-UDP-probe-based
+	// synthetic interface) for exactly that case. See
+	// https://github.com/tailscale/tailscale/issues/9836 and
+	// https://github.com/tailscale/tailscale/issues/17311.
+	_ "tailscale.com/feature/androidbin"
 )
 
 var (
