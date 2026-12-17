@@ -42,6 +42,11 @@ targets:
         product: Tokenizers
       - package: Swifter
         product: Swifter
+      # gomobile로 빌드되는 tsnet(Tailscale userspace 모드) 프레임워크. CI가 xcodegen
+      # generate 전에 `gomobile bind`로 이 경로에 만들어둡니다. Network Extension/엔타이틀먼트
+      # 없이 다른 네트워크의 참가자도 접속할 수 있게 해줍니다. 설계: tailscale-design-v2.md.
+      - framework: Tsnet.xcframework
+        embed: true
     info:
       path: Info.plist
       properties:

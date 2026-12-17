@@ -7,6 +7,7 @@ on:
     paths:
       - "ios-app/Sources/**"
       - "ios-app/project.yml"
+      - "ios-app/tsnet-bridge/**"
       - ".github/workflows/build.yml"
       - "ios-app/Tests/**"
       - "ios-app/android/app/src/main/assets/glossary.json"
@@ -32,6 +33,25 @@ jobs:
 
       - name: Install XcodeGen
         run: brew install xcodegen
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      # Tailscale(tsnet)을 userspace 모드로 심은 Go 브리지를 iOS 프레임워크로 빌드합니다.
+      # Network Extension이 필요 없어서(연결 계층만 추가) 서명 관련 설정은 그대로입니다.
+      # GOEXPERIMENT=nojsonv2: 최신 Go 툴체인의 encoding/json/v2 실험 기능이 tsnet이 쓰는
+      # go-json-experiment 버전과 안 맞아 끈 것(Windows에서 go build로 직접 확인함).
+      - name: Build Tsnet.xcframework (gomobile)
+        env:
+          GOEXPERIMENT: nojsonv2
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gomobile init
+          (cd tsnet-bridge && gomobile bind -target=ios,iossimulator -o ../Tsnet.xcframework .)
 
       - name: Generate Xcode project
         run: xcodegen generate
