@@ -134,6 +134,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         // 앱을 보고 있는 동안 화면이 꺼지지 않게 합니다.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        TailscaleManager.init(applicationContext)
 
         Caption.prefersBasic = settings.getBoolean("preferBasic", false)
         client = CaptionClient(

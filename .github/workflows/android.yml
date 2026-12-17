@@ -13,13 +13,12 @@ permissions:
 
 jobs:
   # 호스트 모드를 다른 네트워크의 친구에게도 열기 위한 Tailscale(tsnet userspace) 브리지.
-  # 아직 app 빌드에는 안 묶여 있음 — gomobile bind가 이 CI에서 실제로 성공하는지, AAR이
-  # 어떤 Kotlin/Java API로 보이는지부터 확인하는 단계. 성공하면 Tsnet.aar을 아티팩트로
-  # 올려서, 그 실제 바인딩을 보고 TailscaleManager.kt를 작성합니다.
+  # Tsnet.aar을 만들어 build 잡에 넘겨주고(need:), 앱에 실제로 묶입니다. 이 잡이 실패하면
+  # build 잡도 Tsnet.aar을 못 받아 실패합니다 — Go/Tailscale 쪽이 깨지면 APK 빌드도 깨지는
+  # 트레이드오프를 사용자가 승인함(대신 모든 사용자 APK에 Tailscale이 포함됨).
   tsnet-bridge:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    continue-on-error: true # 이 단계가 실패해도 아래 build(APK) 잡은 영향받지 않게 합니다.
     defaults:
       run:
         working-directory: ios-app/android/tsnet-bridge
@@ -54,13 +53,13 @@ jobs:
           PATH="$(go env GOPATH)/bin:$PATH" gomobile bind -target=android -androidapi 26 -o Tsnet.aar .
 
       - uses: actions/upload-artifact@v7
-        if: always()
         with:
           name: Tsnet-aar
           path: ios-app/android/tsnet-bridge/Tsnet.aar
-          if-no-files-found: warn
+          if-no-files-found: error
 
   build:
+    needs: tsnet-bridge
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -68,6 +67,11 @@ jobs:
         working-directory: ios-app
     steps:
       - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: Tsnet-aar
+          path: ios-app/android/app/libs
 
       - uses: actions/setup-java@v5
         with:

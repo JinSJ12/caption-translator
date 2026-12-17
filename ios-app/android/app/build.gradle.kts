@@ -34,4 +34,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0") // 서브컴/호스트 모드 기기 접속(WebSocket 클라이언트)과 모델 내려받기
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.0") // 기기 내 AI 의역
     implementation("org.java-websocket:Java-WebSocket:1.5.6") // 호스트 모드: 이 기기를 WebSocket 서버로 만듦
+    // Tailscale(tsnet userspace 모드) 임베디드 연결. gomobile bind로 만든 AAR(tsnet-bridge/
+    // CI 잡이 빌드해서 여기 복사해둠, 소스 저장소에는 안 올림 - android.yml 참고).
+    implementation(files("libs/Tsnet.aar"))
 }
