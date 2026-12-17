@@ -86,7 +86,11 @@ struct HostModeSettings: View {
                 }
 
                 Button(isEnabled ? "호스트 모드 끄기" : "호스트 모드 켜기") {
-                    isEnabled ? turnOff() : Task { await turnOn() }
+                    if isEnabled {
+                        turnOff()
+                    } else {
+                        Task { await turnOn() }
+                    }
                 }
                 .disabled(!isEnabled && (password.isEmpty || (useTailscale && hostAuthKeyInput.isEmpty)))
             }

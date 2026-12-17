@@ -418,7 +418,7 @@ struct ConnectionSettings: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("다른 네트워크(참가 코드)") {
+                Section {
                     TextField("호스트가 공유한 참가 코드", text: $inviteCodeText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -429,6 +429,8 @@ struct ConnectionSettings: View {
                     if let inviteCodeError {
                         Text(inviteCodeError).foregroundStyle(.red)
                     }
+                } header: {
+                    Text("다른 네트워크(참가 코드)")
                 } footer: {
                     Text("호스트와 같은 와이파이가 아니면, IP 대신 호스트에게 받은 참가 코드를 " +
                          "붙여넣고 적용하세요. 적용되면 아래 주소가 자동으로 채워집니다.")
