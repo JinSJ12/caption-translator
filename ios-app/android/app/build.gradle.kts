@@ -31,6 +31,7 @@ kotlin {
 
 dependencies {
     implementation("com.google.mlkit:translate:17.0.3") // 기기 내 번역
-    implementation("com.squareup.okhttp3:okhttp:4.12.0") // 서브컴 연결(WebSocket)과 모델 내려받기
+    implementation("com.squareup.okhttp3:okhttp:4.12.0") // 서브컴/호스트 모드 기기 접속(WebSocket 클라이언트)과 모델 내려받기
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.0") // 기기 내 AI 의역
+    implementation("org.java-websocket:Java-WebSocket:1.5.6") // 호스트 모드: 이 기기를 WebSocket 서버로 만듦
 }

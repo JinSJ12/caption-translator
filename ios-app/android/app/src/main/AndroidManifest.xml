@@ -3,8 +3,12 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 호스트 모드(내 마이크도 사용)와 참가자 모드(내 마이크 보내기)의 받아쓰기에 필요합니다. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 마이크가 없는 태블릿에도 설치는 되게 합니다(그 기능만 못 씀). -->
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
-    <!-- usesCleartextTraffic: 같은 공유기의 서브컴에 ws://로 접속하기 위해 필요합니다. -->
+    <!-- usesCleartextTraffic: 같은 공유기의 서브컴/호스트 모드 기기에 ws://로 접속하기 위해 필요합니다. -->
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
