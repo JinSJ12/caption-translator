@@ -27,11 +27,15 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.google.mlkit.nl.translate.TranslateLanguage
+import java.io.File
 
 private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 private const val LIMIT = 100
 private const val RECORD_AUDIO_REQUEST = 1001
+// 참가자가 Tailscale을 거쳐 호스트에 붙을 때, 이 기기 127.0.0.1의 어느 포트로 중계할지.
+// HostServer 자신의 포트(8765)와 겹치지 않게 다른 번호를 씁니다.
+private const val TAILSCALE_LOCAL_PORT = 18765
 private val GRAY = Color.rgb(160, 160, 165)
 
 private val SAMPLES = listOf(
@@ -129,6 +133,14 @@ class MainActivity : Activity() {
     private var sendMyMic: Boolean
         get() = settings.getBoolean("sendMyMic", false)
         set(value) = settings.edit().putBoolean("sendMyMic", value).apply()
+    /** 호스트가 발급한 Tailscale reusable auth key. 참가 코드를 만들 때 이걸로 묶습니다. */
+    private var tailscaleAuthKey: String
+        get() = settings.getString("tailscaleAuthKey", "") ?: ""
+        set(value) = settings.edit().putString("tailscaleAuthKey", value).apply()
+    /** 호스트 쪽: 같은 와이파이가 아닌 친구도 Tailscale을 거쳐 참가할 수 있게 열지 여부. */
+    private var tailscaleRemoteEnabled: Boolean
+        get() = settings.getBoolean("tailscaleRemoteEnabled", false)
+        set(value) = settings.edit().putBoolean("tailscaleRemoteEnabled", value).apply()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -164,6 +176,7 @@ class MainActivity : Activity() {
         connectSaved()
         resumeAi()
         if (isHostModeEnabled && hostPassword.isNotEmpty()) hostServer.start(password = hostPassword)
+        if (tailscaleRemoteEnabled && tailscaleAuthKey.isNotEmpty()) startTailscaleHost()
         updateSpeechHandler()
         render()
     }
@@ -195,6 +208,10 @@ class MainActivity : Activity() {
         speech.stop()
         paraphraser.shutdown()
         translator.close()
+        if (TailscaleManager.isRunning) {
+            TailscaleManager.stopForwarding()
+            TailscaleManager.stop()
+        }
         super.onDestroy()
     }
 
@@ -599,6 +616,11 @@ class MainActivity : Activity() {
             text = "내 마이크 보내기"
             isChecked = sendMyMic
         }
+        lateinit var dialog: AlertDialog
+        val joinByCode = button("다른 와이파이의 호스트: 참가 코드로 연결") {
+            dialog.dismiss()
+            showJoinByCodeDialog()
+        }
         val form = column().apply {
             setPadding(dp(24), dp(8), dp(24), 0)
             addView(address)
@@ -608,8 +630,9 @@ class MainActivity : Activity() {
             addView(nickname)
             addView(languageButton)
             addView(sendMic)
+            addView(joinByCode)
         }
-        AlertDialog.Builder(this)
+        dialog = AlertDialog.Builder(this)
             .setTitle("서브컴 / 호스트 연결")
             .setView(form)
             .setPositiveButton("연결") { _, _ ->
@@ -626,7 +649,73 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("연결 끊기") { _, _ -> client.disconnect(); render() }
             .setNeutralButton("취소", null)
+            .create()
+        dialog.show()
+    }
+
+    /** 같은 와이파이가 아닌 호스트에, 호스트가 공유해 준 참가 코드만으로 붙습니다
+     *  (Tailscale 계정 가입 없이 - 코드 안의 reusable auth key로 호스트의 테일넷에 합류). */
+    private fun showJoinByCodeDialog() {
+        val codeField = EditText(this).apply {
+            hint = "참가 코드 붙여넣기"
+            inputType = InputType.TYPE_CLASS_TEXT
+            maxLines = 4
+        }
+        AlertDialog.Builder(this)
+            .setTitle("참가 코드로 연결")
+            .setMessage("호스트가 보내준 참가 코드를 붙여넣으세요. 연결에는 몇 초 걸릴 수 있습니다.")
+            .setView(codeField)
+            .setPositiveButton("연결") { _, _ ->
+                val payload = ParticipantCode.decode(codeField.text.toString())
+                if (payload == null) {
+                    Toast.makeText(this, "코드가 올바르지 않습니다", Toast.LENGTH_SHORT).show()
+                } else {
+                    joinViaTailscale(payload)
+                }
+            }
+            .setNegativeButton("취소", null)
             .show()
+    }
+
+    /** Tailscale(tsnet) 쪽 조인 + 포워딩은 네트워크 I/O라 메인 스레드를 막지 않게 별도
+     *  스레드에서 하고, 결과만 메인 스레드로 돌려 UI/설정을 건드립니다. */
+    private fun joinViaTailscale(payload: ParticipantCode.Payload) {
+        Toast.makeText(this, "원격 호스트를 찾는 중…", Toast.LENGTH_SHORT).show()
+        val stateDir = File(filesDir, "tsnetbridge").apply { mkdirs() }.absolutePath
+        Thread {
+            var error = TailscaleManager.start(payload.authKey, "", stateDir)
+            var peerIP: String? = null
+            if (error == null) {
+                var attempts = 0
+                // 막 조인한 참가자에게 호스트가 바로 안 보일 수 있어 몇 번 재시도합니다.
+                while (peerIP == null && attempts < 5) {
+                    peerIP = TailscaleManager.findPeerIP(payload.hostname)
+                    if (peerIP == null) Thread.sleep(2000)
+                    attempts++
+                }
+                if (peerIP == null) {
+                    error = "호스트(${payload.hostname})를 테일넷에서 찾지 못했습니다. " +
+                        "호스트가 Tailscale을 켜고 실행 중인지 확인해 주세요."
+                }
+            }
+            if (error == null) {
+                error = TailscaleManager.forwardOutbound(TAILSCALE_LOCAL_PORT, peerIP!!, 8765)
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (error != null) {
+                    Toast.makeText(this, "연결 실패: $error", Toast.LENGTH_LONG).show()
+                } else {
+                    settings.edit()
+                        .putString("serverAddress", "127.0.0.1:$TAILSCALE_LOCAL_PORT")
+                        .putString("serverPassword", payload.password)
+                        .apply()
+                    connectSaved()
+                    render()
+                    Toast.makeText(this, "연결되었습니다", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
     /** 호스트 모드 화면. 이 기기를 서버로 써서, 같은 와이파이의 다른 기기(참가자)가 각자
@@ -647,11 +736,20 @@ class MainActivity : Activity() {
             text = "내 마이크도 사용"
             isChecked = hostUsesMic
         }
+        val authKey = EditText(this).apply {
+            hint = "Tailscale auth key (tskey-auth-...)"
+            setText(tailscaleAuthKey)
+        }
+        val remoteEnabled = CheckBox(this).apply {
+            text = "같은 와이파이가 아닌 친구도 참가 코드로 접속 허용 (Tailscale)"
+            isChecked = tailscaleRemoteEnabled
+        }
         val status = when {
             !hostServer.isRunning -> "꺼짐"
             wifiAddress != null -> "실행 중 (주소: $wifiAddress:8765, 참가자 ${hostServer.connectedCount}명)"
             else -> "실행 중이지만 와이파이에 연결되어 있지 않습니다"
         }
+        val tailscaleStatus = if (TailscaleManager.isRunning) "원격 참가: 켜짐" else "원격 참가: 꺼짐"
         val form = column().apply {
             setPadding(dp(24), dp(8), dp(24), 0)
             addView(label(status, 14f, GRAY))
@@ -660,6 +758,12 @@ class MainActivity : Activity() {
             addView(usesMic)
             addView(label("서브컴 없이 이 기기를 서버로 씁니다. 참가자는 \"연결\"에서 이 기기의 " +
                 "IP 주소와 위 비밀번호를 입력하면 각자 마이크로 말할 수 있습니다.", 12f, GRAY))
+            addView(label(tailscaleStatus, 14f, GRAY))
+            addView(authKey)
+            addView(remoteEnabled)
+            addView(label("Tailscale 관리자 콘솔에서 만든 reusable auth key를 넣고 켜면, 참가 " +
+                "코드가 하나 생깁니다. 같은 와이파이가 아닌 친구도 그 코드만 붙여넣으면 Tailscale " +
+                "계정 가입 없이 접속할 수 있습니다.", 12f, GRAY))
         }
         AlertDialog.Builder(this)
             .setTitle("호스트 모드")
@@ -673,10 +777,61 @@ class MainActivity : Activity() {
                 } else {
                     hostServer.stop()
                 }
+                tailscaleAuthKey = authKey.text.toString().trim()
+                tailscaleRemoteEnabled = remoteEnabled.isChecked
+                if (tailscaleRemoteEnabled && tailscaleAuthKey.isNotEmpty()) {
+                    startTailscaleHost()
+                } else {
+                    stopTailscale()
+                }
                 syncSpeech()
                 render()
             }
             .setNegativeButton("취소", null)
+            .show()
+    }
+
+    /** 호스트 쪽 Tailscale 조인 + 포트 포워딩을 백그라운드 스레드에서 시작하고, 성공하면
+     *  참가 코드를 보여줍니다(네트워크 I/O라 메인 스레드를 막지 않습니다). */
+    private fun startTailscaleHost() {
+        val authKey = tailscaleAuthKey
+        val password = hostPassword
+        val stateDir = File(filesDir, "tsnetbridge").apply { mkdirs() }.absolutePath
+        Thread {
+            var error = TailscaleManager.start(authKey, ParticipantCode.HOSTNAME, stateDir)
+            if (error == null) error = TailscaleManager.forwardInbound(8765, 8765)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (error != null) {
+                    Toast.makeText(this, "Tailscale 시작 실패: $error", Toast.LENGTH_LONG).show()
+                } else {
+                    showParticipantCodeDialog(ParticipantCode.encode(authKey, password))
+                }
+                render()
+            }
+        }.start()
+    }
+
+    private fun stopTailscale() {
+        if (!TailscaleManager.isRunning) return
+        Thread {
+            TailscaleManager.stopForwarding()
+            TailscaleManager.stop()
+        }.start()
+    }
+
+    private fun showParticipantCodeDialog(code: String) {
+        val field = EditText(this).apply {
+            setText(code)
+            setTextIsSelectable(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("참가 코드")
+            .setMessage("같은 와이파이가 아닌 친구에게 이 코드를 보내세요. \"연결\" 화면의 " +
+                "\"참가 코드로 연결\"에 붙여넣으면 됩니다.")
+            .setView(field)
+            .setPositiveButton("복사") { _, _ -> copy(code) }
+            .setNegativeButton("닫기", null)
             .show()
     }
 
