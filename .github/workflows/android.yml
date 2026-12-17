@@ -40,6 +40,9 @@ jobs:
           go install golang.org/x/mobile/cmd/gomobile@latest
           go install golang.org/x/mobile/cmd/gobind@latest
           "$(go env GOPATH)/bin/gomobile" init
+          # 최근 Go의 "tool directive"(go.mod) 요구사항: gomobile bind가 도는 모듈 자체의
+          # go.mod에도 x/mobile이 기록돼 있어야 함(전역 `go install`과는 별개).
+          go get -tool golang.org/x/mobile/cmd/gobind
 
       - name: Locate Android NDK (GitHub-hosted runner image ships one)
         run: |
